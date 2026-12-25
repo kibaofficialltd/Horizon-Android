@@ -76,7 +76,7 @@ impl Write for Stream {
 
 /// Whether the endpoint at `path` is a TCP port described by a JSON file.
 pub fn uses_tcp(path: &Path) -> bool {
-    !cfg!(unix) || path.extension().is_some_and(|e| e == "json")
+    !cfg!(unix) || cfg!(target_os = "android") || path.extension().is_some_and(|e| e == "json")
 }
 
 /// The TCP endpoint file: (port, token).
@@ -161,6 +161,8 @@ pub struct Server {
     closed: Arc<AtomicBool>,
     /// The TCP port, to wake the listener when closing.
     port: Option<u16>,
+    /// The auth token when using the localhost TCP transport.
+    token: Option<String>,
 }
 
 /// `$HORIZON_CONTROL`, else `horizon-control.sock` in the user's runtime
@@ -169,7 +171,7 @@ pub fn default_path() -> PathBuf {
     if let Some(path) = std::env::var_os("HORIZON_CONTROL") {
         return path.into();
     }
-    if !cfg!(unix) {
+    if !cfg!(unix) || cfg!(target_os = "android") {
         return std::env::temp_dir().join("horizon-control.json");
     }
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
@@ -188,14 +190,21 @@ impl Server {
         let counted = clients.clone();
         let closed = Arc::new(AtomicBool::new(false));
         let mut tcp_port = None;
+        let mut tcp_token = None;
         if uses_tcp(path) {
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+            let listener = if cfg!(target_os = "android") {
+                TcpListener::bind((Ipv4Addr::LOCALHOST, 9876))
+                    .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?
+            } else {
+                TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+            };
             let token = random_token();
             let port = listener.local_addr()?.port();
             tcp_port = Some(port);
+            tcp_token = Some(token.clone());
             write_private(
                 path,
-                &serde_json::json!({ "transport": "tcp", "port": port, "token": token })
+                &serde_json::json!({ "transport": "tcp", "host": "127.0.0.1", "port": port, "token": token })
                     .to_string(),
             )?;
             spawn_listener(
@@ -229,6 +238,7 @@ impl Server {
             clients,
             closed,
             port: tcp_port,
+            token: tcp_token,
         })
     }
     /// Commands from inside the process only (`--benchmark` without `--control`).
@@ -241,6 +251,7 @@ impl Server {
             clients: Arc::default(),
             closed: Arc::default(),
             port: None,
+            token: None,
         }
     }
     /// How many clients are connected.
@@ -253,6 +264,14 @@ impl Server {
     }
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    /// The TCP port when using the localhost TCP transport.
+    pub fn tcp_port(&self) -> Option<u16> {
+        self.port
+    }
+    /// The auth token when using the localhost TCP transport.
+    pub fn tcp_token(&self) -> Option<&str> {
+        self.token.as_deref()
     }
     pub fn try_recv(&self) -> Option<Request> {
         self.requests.try_recv().ok()
