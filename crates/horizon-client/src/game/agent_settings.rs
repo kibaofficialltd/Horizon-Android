@@ -107,10 +107,14 @@ impl Game<'_> {
                 lines.push("Opened for this session by the program that started the game.".into());
             }
             // The full path is too wide for the page: Copy Connection Details has it.
-            let name = s.path().file_name().unwrap_or_default().to_string_lossy();
-            lines.push(format!(
-                "Socket: {name} (copy the details for its full path)"
-            ));
+            if let Some(port) = s.tcp_port() {
+                lines.push(format!("TCP: 127.0.0.1:{port} (copy details for token)"));
+            } else {
+                let name = s.path().file_name().unwrap_or_default().to_string_lossy();
+                lines.push(format!(
+                    "Socket: {name} (copy the details for its full path)"
+                ));
+            }
         }
         lines.push("Local only: agents on this computer, never the network.".into());
         lines
@@ -119,6 +123,24 @@ impl Game<'_> {
     /// What Copy Connection Details puts on the clipboard: the socket, a horizon-ctl line to try,
     /// and an MCP client's config for this game.
     pub(super) fn agent_details(&self) -> String {
+        if let Some(server) = self.control.as_ref().filter(|c| !c.path().as_os_str().is_empty()) {
+            if let (Some(port), Some(token)) = (server.tcp_port(), server.tcp_token()) {
+                let config = serde_json::json!({ "mcpServers": { "horizon": {
+                    "command": "node",
+                    "args": ["horizon-mcp/dist/index.js"],
+                    "env": {
+                        "HORIZON_CONTROL_HOST": "127.0.0.1",
+                        "HORIZON_CONTROL_PORT": port.to_string(),
+                        "HORIZON_CONTROL_TOKEN": token
+                    }
+                } } });
+                return format!(
+                    "Horizon agent control (localhost TCP only)\nHost: 127.0.0.1\nPort: {port}\nToken: {token}\nEndpoint file: {}\nMCP config:\n{}\n",
+                    server.path().display(),
+                    serde_json::to_string_pretty(&config).unwrap_or_default()
+                );
+            }
+        }
         let socket = self.agent_socket_path();
         let ctl = std::env::current_exe()
             .unwrap_or_default()
